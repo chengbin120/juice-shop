@@ -1,0 +1,63 @@
+name: AppSec CI Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  security-scans:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Full git history is required so Gitleaks can scan past commits
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Secret Scanning with Gitleaks CLI (outputs SARIF without breaking the job)
+      - name: Run Gitleaks (Secrets)
+        run: |
+          GITLEAKS_VER="8.24.2"
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks detect --source . --report-format sarif --report-path gitleaks.sarif --exit-code 0
+
+      # 3. SAST with Semgrep Community CLI
+      - name: Run Semgrep (SAST)
+        run: |
+          pip install semgrep
+          semgrep scan --config auto --sarif --output semgrep.sarif .
+
+      # 4. SCA & Misconfiguration Scan with Trivy CLI
+      - name: Run Trivy (SCA & IaC)
+        run: |
+          curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+          trivy fs --scanners vuln,misconfig --format sarif --output trivy.sarif .
+
+      # 5. Upload all three SARIF reports into GitHub's Security tab
+      - name: Upload Gitleaks SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+      - name: Upload Semgrep SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+
+      - name: Upload Trivy SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy.sarif
+          category: trivy
